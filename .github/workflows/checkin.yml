@@ -121,7 +121,7 @@ jobs:
       env:
         HTTP_PROXY: ''
         HTTPS_PROXY: ''
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v6
       with:
         name: checkin-screenshots-${{ github.run_id }}
         path: checkin_screenshots/
