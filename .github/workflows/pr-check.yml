@@ -112,9 +112,9 @@ jobs:
 
       - name: 上传覆盖率到 Codecov
         if: always()
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         with:
-          file: ./coverage.xml
+          files: ./coverage.xml
           flags: unittests
           name: codecov-anyrouter-check-in
           fail_ci_if_error: false
@@ -203,7 +203,7 @@ jobs:
 
       - name: 发布检查报告到 PR
         if: always() && github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
