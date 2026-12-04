@@ -259,7 +259,8 @@ def get_user_info(client, headers, user_info_url: str):
 					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
 				}
 	return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
-	except Exception as e:
+
+except Exception as e:
 	return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
 
 
@@ -430,9 +431,10 @@ def execute_check_in_refresh(client, account_name: str, provider_config, token: 
 		print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
 		return False
 
-	except Exception as e:
-		print(f'[FAILED] {account_name}: Check-in request error - {str(e)[:60]}')
-		return False
+
+except Exception as e:
+	print(f'[FAILED] {account_name}: Check-in request error - {str(e)[:60]}')
+	return False
 
 
 def format_check_in_notification(detail: dict) -> str:
@@ -703,16 +705,16 @@ async def main():
 					balance_change = after_quota - before_quota
 
 					account_check_in_details[account_key] = {
-						'name': account.get_display_name(i),
-						'before_quota': before_quota,
-						'before_used': before_used,
-						'after_quota': after_quota,
-						'after_used': after_used,
-						'check_in_reward': check_in_reward,
-						'usage_increase': usage_increase,
-						'balance_change': balance_change,
-						'success': success,
-					}
+					'name': account.get_display_name(i),
+					'before_quota': before_quota,
+					'before_used': before_used,
+					'after_quota': after_quota,
+					'after_used': after_used,
+					'check_in_reward': check_in_reward,
+					'usage_increase': usage_increase,
+					'balance_change': balance_change,
+					'success': success,
+				}
 
 			if should_notify_this_account:
 				account_name = account.get_display_name(i)
