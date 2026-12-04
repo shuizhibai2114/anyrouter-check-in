@@ -33,7 +33,13 @@ from utils.browser import (
 	verify_browser_login,
 	wait_for_waf_ready,
 )
-from utils.config import AccountConfig, AppConfig, load_accounts_config
+from utils.config import (
+	REFRESH_AUTH_COOKIE,
+	AccountConfig,
+	AppConfig,
+	has_refresh_cookie,
+	load_accounts_config,
+)
 from utils.debug import debug_print, is_debug_enabled
 from utils.notify import notify
 from utils.proxy import get_playwright_proxy, get_proxy_server
@@ -198,40 +204,40 @@ async def login_with_credentials(
 				provider=provider_name,
 				account_name=account_name,
 			)
-		else:
-			print(f'[INFO] {account_name}: Browser profile already logged in')
+	else:
+		print(f'[INFO] {account_name}: Browser profile already logged in')
 
-		console_url = f'{provider_config.domain}/console'
-		user_profile = await verify_browser_login(page, console_url, timeout_ms)
-		if not user_profile:
-			cookies = await context.cookies()
-			cookie_names = [c.get('name') for c in cookies if c.get('name')]
-			print(f'[FAILED] {account_name}: Login failed - /api/user/self not verified')
-			debug_print(f'[INFO] {account_name}: Current URL: {page.url}')
-			debug_print(f'[INFO] {account_name}: Got cookies: {cookie_names}')
-			await save_login_screenshot(page, provider_name, account_name, 'not-authenticated')
-			await context.close()
-			return None
-
+	console_url = f'{provider_config.domain}/console'
+	user_profile = await verify_browser_login(page, console_url, timeout_ms)
+	if not user_profile:
 		cookies = await context.cookies()
-		all_cookies = {
-			cookie.get('name'): cookie.get('value') for cookie in cookies if cookie.get('name') and cookie.get('value')
-		}
-		api_user = str(user_profile['id']) if user_profile.get('id') is not None else None
-
-		success_msg = f'[SUCCESS] {account_name}: Login successful, got {len(all_cookies)} cookies'
-		if is_debug_enabled() and api_user:
-			success_msg += f', api_user={api_user}'
-		print(success_msg)
-		await context.close()
-		return BrowserLoginResult(cookies=all_cookies, api_user=api_user)
-
-	except Exception as e:
-		print(f'[FAILED] {account_name}: Error during login: {e}')
-		if page is not None:
-			await save_login_screenshot(page, provider_name, account_name, 'login-error')
+		cookie_names = [c.get('name') for c in cookies if c.get('name')]
+		print(f'[FAILED] {account_name}: Login failed - /api/user/self not verified')
+		debug_print(f'[INFO] {account_name}: Current URL: {page.url}')
+		debug_print(f'[INFO] {account_name}: Got cookies: {cookie_names}')
+		await save_login_screenshot(page, provider_name, account_name, 'not-authenticated')
 		await context.close()
 		return None
+
+	cookies = await context.cookies()
+	all_cookies = {
+		cookie.get('name'): cookie.get('value') for cookie in cookies if cookie.get('name') and cookie.get('value')
+	}
+	api_user = str(user_profile['id']) if user_profile.get('id') is not None else None
+
+	success_msg = f'[SUCCESS] {account_name}: Login successful, got {len(all_cookies)} cookies'
+	if is_debug_enabled() and api_user:
+		success_msg += f', api_user={api_user}'
+	print(success_msg)
+	await context.close()
+	return BrowserLoginResult(cookies=all_cookies, api_user=api_user)
+
+	except Exception as e:
+	print(f'[FAILED] {account_name}: Error during login: {e}')
+	if page is not None:
+		await save_login_screenshot(page, provider_name, account_name, 'login-error')
+	await context.close()
+	return None
 
 
 def get_user_info(client, headers, user_info_url: str):
@@ -246,14 +252,14 @@ def get_user_info(client, headers, user_info_url: str):
 				quota = round(user_data.get('quota', 0) / 500000, 2)
 				used_quota = round(user_data.get('used_quota', 0) / 500000, 2)
 				return {
-					'success': True,
-					'quota': quota,
-					'used_quota': used_quota,
-					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
-				}
-		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
+				'success': True,
+				'quota': quota,
+				'used_quota': used_quota,
+				'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
+			}
+	return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
 	except Exception as e:
-		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
+	return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
 
 
 async def prepare_cookies(account_name: str, provider_config, user_cookies: dict) -> dict | None:
@@ -312,6 +318,117 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 				return False
 	else:
 		print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
+		return False
+
+
+def refresh_access_token(client, account_name: str, provider_config):
+	"""使用会话 Cookie 调用新版 refresh 接口换取短期 Bearer token。
+
+	返回 (token, error)；成功时 error 为 None。
+	"""
+	print(f'[NETWORK] {account_name}: Refreshing access token via {provider_config.refresh_path}')
+
+	refresh_url = f'{provider_config.domain}{provider_config.refresh_path}'
+	try:
+		response = client.post(
+			refresh_url,
+			headers={
+				'Content-Type': 'application/json',
+				'X-Requested-With': 'XMLHttpRequest',
+			},
+			timeout=30,
+		)
+
+		if response.status_code != 200:
+			return None, f'HTTP {response.status_code}'
+
+		result = response.json()
+		if not result.get('success'):
+			return None, result.get('message') or result.get('msg') or 'refresh failed'
+
+		token = result.get('data', {}).get('access_token')
+		if not token:
+			return None, 'access_token missing in refresh response'
+
+		print(f'[SUCCESS] {account_name}: Got access token (Bearer)')
+		return token, None
+
+	except Exception as e:
+		return None, f'{type(e).__name__}: {str(e)[:60]}'
+
+
+def get_checkin_status(client, account_name: str, provider_config, token: str):
+	"""查询当日签到状态（新版 checkin 接口）"""
+	checkin_url = f'{provider_config.domain}{provider_config.checkin_path}'
+	try:
+		response = client.get(
+			checkin_url,
+			headers={'Authorization': f'Bearer {token}'},
+			timeout=30,
+		)
+
+		if response.status_code != 200:
+			return None, f'HTTP {response.status_code}'
+
+		result = response.json()
+		if not result.get('success'):
+			return None, result.get('message') or 'checkin status query failed'
+
+		stats = result.get('data', {}).get('stats', {})
+		print(
+			f'[INFO] {account_name}: Check-in status - '
+			f'checked_in_today={stats.get("checked_in_today")}, '
+			f'checkin_count={stats.get("checkin_count")}'
+		)
+		return stats, None
+
+	except Exception as e:
+		return None, f'{type(e).__name__}: {str(e)[:60]}'
+
+
+def execute_check_in_refresh(client, account_name: str, provider_config, token: str) -> bool:
+	"""执行新版签到：POST /api/user/checkin（Bearer 鉴权）"""
+	print(f'[NETWORK] {account_name}: Executing check-in (new API)')
+
+	checkin_url = f'{provider_config.domain}{provider_config.checkin_path}'
+	try:
+		response = client.post(
+			checkin_url,
+			headers={
+				'Authorization': f'Bearer {token}',
+				'Content-Type': 'application/json',
+				'X-Requested-With': 'XMLHttpRequest',
+			},
+			timeout=30,
+		)
+
+		print(f'[RESPONSE] {account_name}: Response status code {response.status_code}')
+
+		if response.status_code != 200:
+			print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
+			return False
+
+		result = response.json()
+		if result.get('success'):
+			print(f'[SUCCESS] {account_name}: Check-in successful!')
+			return True
+
+		error_msg = result.get('message') or result.get('msg') or 'Unknown error'
+		if 'turnstile' in error_msg.lower():
+			print(f'[FAILED] {account_name}: Check-in blocked by Turnstile captcha - {error_msg}')
+			print(f'[HINT] {account_name}: 该接口强制人机验证，纯 HTTP 无法完成签到')
+			return False
+
+		already_checked_keywords = ['已经签到', '已签到', '重复签到', 'already checked', 'already signed', 'checked in today']
+		if any(keyword in error_msg.lower() for keyword in already_checked_keywords):
+			print(f'[SUCCESS] {account_name}: Already checked in today')
+			return True
+
+		print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
+		return False
+
+	except Exception as e:
+		print(f'[FAILED] {account_name}: Check-in request error - {str(e)[:60]}')
 		return False
 
 
@@ -389,7 +506,10 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 			print(f'[FAILED] {account_name}: Invalid configuration format')
 			return False, None, None
 		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
-		auth_method = 'session cookies'
+		if has_refresh_cookie(account.cookies):
+			auth_method = 'session refresh (Bearer)'
+		else:
+			auth_method = 'session cookies'
 
 	if not all_cookies:
 		return False, None, None
@@ -403,6 +523,7 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		provider_config,
 		api_user_override=resolved_api_user,
 		use_proxy=provider_config.use_proxy,
+		auth_mode='refresh' if auth_method == 'session refresh (Bearer)' else None,
 	)
 
 
@@ -414,6 +535,7 @@ def run_check_in_requests(
 	*,
 	api_user_override: str | None = None,
 	use_proxy: bool = False,
+	auth_mode: str | None = None,
 ) -> tuple[bool, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
 	try:
@@ -428,49 +550,79 @@ def run_check_in_requests(
 		elif use_proxy:
 			print(f'[WARN] {account_name}: Provider requires proxy but CHECKIN_PROXY_URL is not set')
 
-		with httpx.Client(**client_kwargs) as client:
-			client.cookies.update(all_cookies)
+	with httpx.Client(**client_kwargs) as client:
+		client.cookies.update(all_cookies)
 
-			headers = {
-				'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
-				'Accept': 'application/json, text/plain, */*',
-				'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-				'Accept-Encoding': 'gzip, deflate, br, zstd',
-				'Referer': provider_config.domain,
-				'Origin': provider_config.domain,
-				'Connection': 'keep-alive',
-				'Sec-Fetch-Dest': 'empty',
-				'Sec-Fetch-Mode': 'cors',
-				'Sec-Fetch-Site': 'same-origin',
-			}
+		headers = {
+		'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
+		'Accept': 'application/json, text/plain, */*',
+		'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+		'Accept-Encoding': 'gzip, deflate, br, zstd',
+		'Referer': provider_config.domain,
+		'Origin': provider_config.domain,
+		'Connection': 'keep-alive',
+		'Sec-Fetch-Dest': 'empty',
+		'Sec-Fetch-Mode': 'cors',
+		'Sec-Fetch-Site': 'same-origin',
+	}
 
-			api_user = api_user_override or account.api_user
-			if api_user:
-				headers[provider_config.api_user_key] = api_user
+	api_user = api_user_override or account.api_user
+	if api_user:
+		headers[provider_config.api_user_key] = api_user
 
-			user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
-			user_info_before = get_user_info(client, headers, user_info_url)
-			if user_info_before and user_info_before.get('success'):
-				print(user_info_before['display'])
-			elif user_info_before:
-				print(user_info_before.get('error', 'Unknown error'))
+	if auth_mode == 'refresh':
+		# 新版 NewAPI：会话 Cookie -> refresh -> Bearer -> GET/POST /api/user/checkin
+		token, token_error = refresh_access_token(client, account_name, provider_config)
+		if not token:
+			print(f'[FAILED] {account_name}: Token refresh failed - {token_error}')
+			return False, None, None
 
-			if provider_config.needs_manual_check_in():
-				success = execute_check_in(client, account_name, provider_config, headers)
-				user_info_after = get_user_info(client, headers, user_info_url)
-				return success, user_info_before, user_info_after
+		headers['Authorization'] = f'Bearer {token}'
 
-			user_info_after = get_user_info(client, headers, user_info_url)
-			if user_info_after and user_info_after.get('success'):
-				print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
-				return True, user_info_before, user_info_after
-			error = user_info_after.get('error', 'Unknown error') if user_info_after else 'Unknown error'
-			print(f'[FAILED] {account_name}: Auto check-in failed - {error}')
-			return False, user_info_before, user_info_after
+		user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
+		user_info_before = get_user_info(client, headers, user_info_url)
+		if user_info_before and user_info_before.get('success'):
+			print(user_info_before['display'])
+		elif user_info_before:
+			print(user_info_before.get('error', 'Unknown error'))
 
-	except Exception as e:
-		print(f'[FAILED] {account_name}: Error occurred during check-in process - {str(e)[:50]}...')
-		return False, None, None
+		stats, stats_error = get_checkin_status(client, account_name, provider_config, token)
+		if stats is not None and stats.get('checked_in_today'):
+			print(f'[SUCCESS] {account_name}: Already checked in today')
+			success = True
+		elif stats is not None:
+			success = execute_check_in_refresh(client, account_name, provider_config, token)
+		else:
+			print(f'[WARN] {account_name}: Could not query check-in status ({stats_error}); attempting check-in anyway')
+			success = execute_check_in_refresh(client, account_name, provider_config, token)
+
+		user_info_after = get_user_info(client, headers, user_info_url)
+		return success, user_info_before, user_info_after
+
+	user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
+	user_info_before = get_user_info(client, headers, user_info_url)
+	if user_info_before and user_info_before.get('success'):
+		print(user_info_before['display'])
+	elif user_info_before:
+		print(user_info_before.get('error', 'Unknown error'))
+
+	if provider_config.needs_manual_check_in():
+		success = execute_check_in(client, account_name, provider_config, headers)
+		user_info_after = get_user_info(client, headers, user_info_url)
+		return success, user_info_before, user_info_after
+
+	user_info_after = get_user_info(client, headers, user_info_url)
+	if user_info_after and user_info_after.get('success'):
+		print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
+		return True, user_info_before, user_info_after
+	error = user_info_after.get('error', 'Unknown error') if user_info_after else 'Unknown error'
+	print(f'[FAILED] {account_name}: Auto check-in failed - {error}')
+	return False, user_info_before, user_info_after
+
+
+except Exception as e:
+	print(f'[FAILED] {account_name}: Error occurred during check-in process - {str(e)[:50]}...')
+	return False, None, None
 
 
 async def main():
@@ -547,16 +699,16 @@ async def main():
 					balance_change = after_quota - before_quota
 
 					account_check_in_details[account_key] = {
-						'name': account.get_display_name(i),
-						'before_quota': before_quota,
-						'before_used': before_used,
-						'after_quota': after_quota,
-						'after_used': after_used,
-						'check_in_reward': check_in_reward,
-						'usage_increase': usage_increase,
-						'balance_change': balance_change,
-						'success': success,
-					}
+					'name': account.get_display_name(i),
+					'before_quota': before_quota,
+					'before_used': before_used,
+					'after_quota': after_quota,
+					'after_used': after_used,
+					'check_in_reward': check_in_reward,
+					'usage_increase': usage_increase,
+					'balance_change': balance_change,
+					'success': success,
+				}
 
 			if should_notify_this_account:
 				account_name = account.get_display_name(i)
