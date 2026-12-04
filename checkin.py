@@ -253,11 +253,11 @@ def get_user_info(client, headers, user_info_url: str):
 				quota = round(user_data.get('quota', 0) / 500000, 2)
 				used_quota = round(user_data.get('used_quota', 0) / 500000, 2)
 				return {
-				'success': True,
-				'quota': quota,
-				'used_quota': used_quota,
-				'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
-			}
+					'success': True,
+					'quota': quota,
+					'used_quota': used_quota,
+					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
+				}
 	return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
 	except Exception as e:
 	return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
@@ -354,8 +354,9 @@ def refresh_access_token(client, account_name: str, provider_config):
 		print(f'[SUCCESS] {account_name}: Got access token (Bearer)')
 		return token, None
 
-	except Exception as e:
-		return None, f'{type(e).__name__}: {str(e)[:60]}'
+
+except Exception as e:
+	return None, f'{type(e).__name__}: {str(e)[:60]}'
 
 
 def get_checkin_status(client, account_name: str, provider_config, token: str):
@@ -383,8 +384,9 @@ def get_checkin_status(client, account_name: str, provider_config, token: str):
 		)
 		return stats, None
 
-	except Exception as e:
-		return None, f'{type(e).__name__}: {str(e)[:60]}'
+
+except Exception as e:
+	return None, f'{type(e).__name__}: {str(e)[:60]}'
 
 
 def execute_check_in_refresh(client, account_name: str, provider_config, token: str) -> bool:
@@ -616,6 +618,7 @@ def run_check_in_requests(
 	if user_info_after and user_info_after.get('success'):
 		print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
 		return True, user_info_before, user_info_after
+
 	error = user_info_after.get('error', 'Unknown error') if user_info_after else 'Unknown error'
 	print(f'[FAILED] {account_name}: Auto check-in failed - {error}')
 	return False, user_info_before, user_info_after
@@ -700,16 +703,16 @@ async def main():
 					balance_change = after_quota - before_quota
 
 					account_check_in_details[account_key] = {
-					'name': account.get_display_name(i),
-					'before_quota': before_quota,
-					'before_used': before_used,
-					'after_quota': after_quota,
-					'after_used': after_used,
-					'check_in_reward': check_in_reward,
-					'usage_increase': usage_increase,
-					'balance_change': balance_change,
-					'success': success,
-				}
+						'name': account.get_display_name(i),
+						'before_quota': before_quota,
+						'before_used': before_used,
+						'after_quota': after_quota,
+						'after_used': after_used,
+						'check_in_reward': check_in_reward,
+						'usage_increase': usage_increase,
+						'balance_change': balance_change,
+						'success': success,
+					}
 
 			if should_notify_this_account:
 				account_name = account.get_display_name(i)
