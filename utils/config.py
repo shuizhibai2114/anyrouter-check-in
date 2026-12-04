@@ -8,6 +8,27 @@ import os
 from dataclasses import dataclass
 from typing import Dict, List, Literal
 
+REFRESH_AUTH_COOKIE = 'new_api_refresh'
+
+
+def parse_cookie_dict(cookies_data) -> dict:
+	"""将 cookies 配置解析为字典（config 内轻量实现，避免与 checkin 循环依赖）"""
+	if isinstance(cookies_data, dict):
+		return dict(cookies_data)
+	if isinstance(cookies_data, str):
+		cookies_dict = {}
+		for cookie in cookies_data.split(';'):
+			if '=' in cookie:
+				key, value = cookie.strip().split('=', 1)
+				cookies_dict[key] = value
+		return cookies_dict
+	return {}
+
+
+def has_refresh_cookie(cookies_data) -> bool:
+	"""账号 cookies 中是否含有新版 NewAPI 的会话刷新 Cookie"""
+	return REFRESH_AUTH_COOKIE in parse_cookie_dict(cookies_data)
+
 
 @dataclass
 class ProviderConfig:
@@ -23,6 +44,8 @@ class ProviderConfig:
 	waf_cookie_names: List[str] | None = None
 	use_proxy: bool = False
 	persist_profile: bool = False
+	refresh_path: str = '/api/user/auth/refresh'
+	checkin_path: str = '/api/user/checkin'
 
 	def __post_init__(self):
 		required_waf_cookies = set()
@@ -61,6 +84,8 @@ class ProviderConfig:
 			waf_cookie_names=data.get('waf_cookie_names', defaults.waf_cookie_names if defaults else None),
 			use_proxy=data.get('use_proxy', default_use_proxy),
 			persist_profile=data.get('persist_profile', default_persist_profile),
+			refresh_path=data.get('refresh_path', defaults.refresh_path if defaults else '/api/user/auth/refresh'),
+			checkin_path=data.get('checkin_path', defaults.checkin_path if defaults else '/api/user/checkin'),
 		)
 
 	def needs_waf_cookies(self) -> bool:
@@ -93,6 +118,8 @@ class AppConfig:
 				waf_cookie_names=['acw_tc', 'cdn_sec_tc', 'acw_sc__v2'],
 				use_proxy=False,
 				persist_profile=True,
+				refresh_path='/api/user/auth/refresh',
+				checkin_path='/api/user/checkin',
 			),
 			'agentrouter': ProviderConfig(
 				name='agentrouter',
@@ -207,9 +234,10 @@ def load_accounts_config() -> list[AccountConfig] | None:
 
 			if 'api_user' not in account_dict:
 				has_login = account_dict.get('email') and account_dict.get('password')
-				if not has_login:
+				if not has_login and not has_refresh_cookie(account_dict.get('cookies')):
 					print(
-						f'ERROR: Account {i + 1} missing required field (api_user) - only email+password login can omit it'
+						f'ERROR: Account {i + 1} missing required field (api_user) - '
+						f'only email+password login or cookies containing "{REFRESH_AUTH_COOKIE}" can omit it'
 					)
 					return None
 
