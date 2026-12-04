@@ -21,6 +21,7 @@ import sys
 from datetime import datetime
 
 import httpx
+from cloakbrowser import launch_async
 
 DOMAIN = 'https://anyrouter.top'
 REFRESH_COOKIE = 'new_api_refresh'
@@ -39,7 +40,6 @@ HEADERS = {
 
 
 def load_accounts():
-	"""解析 ANYROUTER_ACCOUNTS，要求 cookies 中含 new_api_refresh"""
 	raw = os.getenv('ANYROUTER_ACCOUNTS', '').strip()
 	if not raw:
 		print('ERROR: ANYROUTER_ACCOUNTS environment variable not found')
@@ -65,7 +65,7 @@ def load_accounts():
 		if isinstance(cookies, str):
 			cookies = dict(pair.split('=', 1) for pair in cookies.split(';') if '=' in pair)
 
-		if REFRESH_COOKIE not in cookies or not cookies[REFRESH_COOKIE]:
+		if not cookies.get(REFRESH_COOKIE):
 			print(f'ERROR: Account {i + 1} cookies must contain a non-empty "{REFRESH_COOKIE}"')
 			return None
 
@@ -78,163 +78,128 @@ def load_accounts():
 
 
 async def get_waf_cookies():
-	"""无头浏览器访问登录页，获取 Cloudflare WAF cookies"""
-	from cloakbrowser import launch_async
-
 	print('[PROCESSING] Starting browser to get WAF cookies...')
 	browser = await launch_async(headless=True)
-	try:
-		page = await browser.new_page()
-		await page.goto(f'{DOMAIN}/login', wait_until='domcontentloaded')
+	page = await browser.new_page()
+	await page.goto(f'{DOMAIN}/login', wait_until='domcontentloaded')
 
-		waf = {}
-		for _ in range(20):
-			cookies = await page.context.cookies()
-			waf = {c['name']: c['value'] for c in cookies if c.get('name') in WAF_COOKIE_NAMES}
-			if all(waf.get(name) for name in WAF_COOKIE_NAMES):
-				break
-			await page.wait_for_timeout(500)
+	waf = {}
+	for _ in range(20):
+		cookies = await page.context.cookies()
+		waf = {c['name']: c['value'] for c in cookies if c.get('name') in WAF_COOKIE_NAMES}
+		if all(waf.get(name) for name in WAF_COOKIE_NAMES):
+			break
+		await page.wait_for_timeout(500)
 
-		await browser.close()
-		if not all(waf.get(name) for name in WAF_COOKIE_NAMES):
-			print(f'[FAILED] Missing WAF cookies: {[n for n in WAF_COOKIE_NAMES if not waf.get(n)]}')
-			return None
-
-		print(f'[SUCCESS] Got {len(waf)} WAF cookies')
-		return waf
-
-	except Exception as e:
-		print(f'[FAILED] Error while getting WAF cookies: {e}')
-		await browser.close()
+	await browser.close()
+	missing = [n for n in WAF_COOKIE_NAMES if not waf.get(n)]
+	if missing:
+		print(f'[FAILED] Missing WAF cookies: {missing}')
 		return None
 
+	print(f'[SUCCESS] Got {len(waf)} WAF cookies')
+	return waf
 
-def refresh_access_token(client, account_name, cookies):
-	"""会话 Cookie 换短期 Bearer token，返回 (token, error)"""
+
+def api_headers(token):
+	headers = dict(HEADERS)
+	if token:
+		headers['Authorization'] = f'Bearer {token}'
+	return headers
+
+
+def refresh_access_token(client, account_name):
 	print(f'[NETWORK] {account_name}: Refreshing access token via {REFRESH_PATH}')
 
-	try:
-		response = client.post(
-			f'{DOMAIN}{REFRESH_PATH}',
-			headers={**HEADERS, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
-			timeout=30,
-		)
+	response = client.post(
+		f'{DOMAIN}{REFRESH_PATH}',
+		headers={**HEADERS, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+		timeout=30,
+	)
 
-		if response.status_code != 200:
-			return None, f'HTTP {response.status_code}'
+	if response.status_code != 200:
+		return None, f'HTTP {response.status_code}'
 
-		result = response.json()
-		if not result.get('success'):
-			return None, result.get('message') or result.get('msg') or 'refresh failed'
+	result = response.json()
+	if not result.get('success'):
+		return None, result.get('message') or result.get('msg') or 'refresh failed'
 
-		token = (result.get('data') or {}).get('access_token')
-		if not token:
-			return None, 'access_token missing in refresh response'
+	token = (result.get('data') or {}).get('access_token')
+	if not token:
+		return None, 'access_token missing in refresh response'
 
-		print(f'[SUCCESS] {account_name}: Got access token (Bearer)')
-		return token, None
-
-	except Exception as e:
-		return None, f'{type(e).__name__}: {str(e)[:80]}'
+	print(f'[SUCCESS] {account_name}: Got access token (Bearer)')
+	return token, None
 
 
 def get_user_info(client, account_name, token):
-	"""Bearer 查询用户信息，返回 (info, error)"""
-	try:
-		response = client.get(
-			f'{DOMAIN}{SELF_PATH}',
-			headers={**HEADERS, 'Authorization': f'Bearer {token}'},
-			timeout=30,
-		)
+	response = client.get(f'{DOMAIN}{SELF_PATH}', headers=api_headers(token), timeout=30)
+	if response.status_code != 200:
+		return None, f'HTTP {response.status_code}'
 
-		if response.status_code != 200:
-			return None, f'HTTP {response.status_code}'
+	result = response.json()
+	if not result.get('success'):
+		return None, result.get('message') or 'user info query failed'
 
-		result = response.json()
-		if not result.get('success'):
-			return None, result.get('message') or 'user info query failed'
-
-		user_data = result.get('data') or {}
-		return {
-			'quota': round(user_data.get('quota', 0) / 500000, 2),
-			'used': round(user_data.get('used_quota', 0) / 500000, 2),
-		}, None
-
-	except Exception as e:
-		return None, f'{type(e).__name__}: {str(e)[:80]}'
+	user_data = result.get('data') or {}
+	return {
+		'quota': round(user_data.get('quota', 0) / 500000, 2),
+		'used': round(user_data.get('used_quota', 0) / 500000, 2),
+	}, None
 
 
 def get_checkin_status(client, account_name, token):
-	"""查询当日签到状态，返回 (stats, error)"""
-	try:
-		response = client.get(
-			f'{DOMAIN}{CHECKIN_PATH}',
-			headers={**HEADERS, 'Authorization': f'Bearer {token}'},
-			timeout=30,
-		)
+	response = client.get(f'{DOMAIN}{CHECKIN_PATH}', headers=api_headers(token), timeout=30)
+	if response.status_code != 200:
+		return None, f'HTTP {response.status_code}'
 
-		if response.status_code != 200:
-			return None, f'HTTP {response.status_code}'
+	result = response.json()
+	if not result.get('success'):
+		return None, result.get('message') or 'checkin status query failed'
 
-		result = response.json()
-		if not result.get('success'):
-			return None, result.get('message') or 'checkin status query failed'
-
-		stats = (result.get('data') or {}).get('stats') or {}
-		print(
-			f'[INFO] {account_name}: Check-in status - '
-			f'checked_in_today={stats.get("checked_in_today")}, '
-			f'checkin_count={stats.get("checkin_count")}'
-		)
-		return stats, None
-
-
-except Exception as e:
-	return None, f'{type(e).__name__}: {str(e)[:80]}'
+	stats = (result.get('data') or {}).get('stats') or {}
+	print(
+		f'[INFO] {account_name}: Check-in status - '
+		f'checked_in_today={stats.get("checked_in_today")}, '
+		f'checkin_count={stats.get("checkin_count")}'
+	)
+	return stats, None
 
 
 def execute_check_in(client, account_name, token):
-	"""POST /api/user/checkin 执行签到"""
 	print(f'[NETWORK] {account_name}: Executing check-in (new API)')
 
-	try:
-		response = client.post(
-			f'{DOMAIN}{CHECKIN_PATH}',
-			headers={
-				**HEADERS,
-				'Authorization': f'Bearer {token}',
-				'Content-Type': 'application/json',
-				'X-Requested-With': 'XMLHttpRequest',
-			},
-			timeout=30,
-		)
+	response = client.post(
+		f'{DOMAIN}{CHECKIN_PATH}',
+		headers={
+			**api_headers(token),
+			'Content-Type': 'application/json',
+			'X-Requested-With': 'XMLHttpRequest',
+		},
+		timeout=30,
+	)
 
-		print(f'[RESPONSE] {account_name}: Response status code {response.status_code}')
+	print(f'[RESPONSE] {account_name}: Response status code {response.status_code}')
 
-		if response.status_code != 200:
-			print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
-			return False
-
-		result = response.json()
-		if result.get('success'):
-			print(f'[SUCCESS] {account_name}: Check-in successful!')
-			return True
-
-		error_msg = result.get('message') or result.get('msg') or 'Unknown error'
-		if 'turnstile' in error_msg.lower():
-			print(f'[FAILED] {account_name}: Check-in blocked by Turnstile captcha - {error_msg}')
-			return False
-
-		if any(k in error_msg.lower() for k in ['已经签到', '已签到', '重复签到', 'already checked', 'already signed', 'checked in today']):
-			print(f'[SUCCESS] {account_name}: Already checked in today')
-			return True
-
-		print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
+	if response.status_code != 200:
+		print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
 		return False
 
+	result = response.json()
+	if result.get('success'):
+		print(f'[SUCCESS] {account_name}: Check-in successful!')
+		return True
 
-except Exception as e:
-	print(f'[FAILED] {account_name}: Check-in request error - {str(e)[:80]}')
+	error_msg = result.get('message') or result.get('msg') or 'Unknown error'
+	if 'turnstile' in error_msg.lower():
+		print(f'[FAILED] {account_name}: Check-in blocked by Turnstile captcha - {error_msg}')
+		return False
+
+	if any(k in error_msg.lower() for k in ['已经签到', '已签到', '重复签到', 'already checked', 'already signed', 'checked in today']):
+		print(f'[SUCCESS] {account_name}: Already checked in today')
+		return True
+
+	print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
 	return False
 
 
@@ -255,19 +220,17 @@ async def main():
 	for account in accounts:
 		account_name = account['name']
 		print(f'\n[PROCESSING] Starting to process {account_name}')
-
-		waf_cookies = await get_waf_cookies()
-		if not waf_cookies:
-			results.append(f'[FAIL] {account_name}: unable to get WAF cookies')
-			continue
-
-		cookies = {**waf_cookies, **account['cookies']}
-
 		try:
+			waf_cookies = await get_waf_cookies()
+			if not waf_cookies:
+				results.append(f'[FAIL] {account_name}: unable to get WAF cookies')
+				continue
+
+			cookies = {**waf_cookies, **account['cookies']}
 			with httpx.Client(http2=True, timeout=30.0) as client:
 				client.cookies.update(cookies)
 
-				token, token_error = refresh_access_token(client, account_name, cookies)
+				token, token_error = refresh_access_token(client, account_name)
 				if not token:
 					results.append(f'[FAIL] {account_name}: token refresh failed - {token_error}')
 					continue
@@ -295,9 +258,8 @@ async def main():
 				if success:
 					success_count += 1
 				results.append(f'[{"SUCCESS" if success else "FAIL"}] {account_name}')
-
 		except Exception as e:
-			print(f'[FAILED] {account_name}: unexpected error - {str(e)[:80]}')
+			print(f'[FAILED] {account_name}: unexpected error - {str(e)[:120]}')
 			results.append(f'[FAIL] {account_name}: unexpected error')
 
 	total = len(accounts)
