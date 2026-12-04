@@ -232,7 +232,8 @@ async def login_with_credentials(
 	await context.close()
 	return BrowserLoginResult(cookies=all_cookies, api_user=api_user)
 
-	except Exception as e:
+
+except Exception as e:
 	print(f'[FAILED] {account_name}: Error during login: {e}')
 	if page is not None:
 		await save_login_screenshot(page, provider_name, account_name, 'login-error')
