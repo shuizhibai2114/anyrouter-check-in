@@ -118,14 +118,18 @@ def refresh_access_token(client, account_name):
 	)
 
 	if response.status_code != 200:
+		print(f'[WARN] {account_name}: refresh HTTP {response.status_code}, body: {response.text[:300]}')
 		return None, f'HTTP {response.status_code}'
 
 	result = response.json()
 	if not result.get('success'):
-		return None, result.get('message') or result.get('msg') or 'refresh failed'
+		error_text = result.get('message') or result.get('msg') or 'refresh failed'
+		print(f'[WARN] {account_name}: refresh rejected: {error_text}')
+		return None, error_text
 
 	token = (result.get('data') or {}).get('access_token')
 	if not token:
+		print(f'[WARN] {account_name}: access_token missing in refresh response')
 		return None, 'access_token missing in refresh response'
 
 	print(f'[SUCCESS] {account_name}: Got access token (Bearer)')
@@ -223,6 +227,7 @@ async def main():
 		try:
 			waf_cookies = await get_waf_cookies()
 			if not waf_cookies:
+				print(f'[FAILED] {account_name}: unable to get WAF cookies')
 				results.append(f'[FAIL] {account_name}: unable to get WAF cookies')
 				continue
 
@@ -232,6 +237,7 @@ async def main():
 
 				token, token_error = refresh_access_token(client, account_name)
 				if not token:
+					print(f'[FAILED] {account_name}: token refresh failed - {token_error}')
 					results.append(f'[FAIL] {account_name}: token refresh failed - {token_error}')
 					continue
 
@@ -266,6 +272,9 @@ async def main():
 	print('\n[STATS] Check-in result statistics:')
 	print(f'[SUCCESS] Success: {success_count}/{total}')
 	print(f'[FAIL] Failed: {total - success_count}/{total}')
+
+	for line in results:
+		print(line)
 
 	if success_count == total:
 		print('[SUCCESS] All accounts check-in successful!')
